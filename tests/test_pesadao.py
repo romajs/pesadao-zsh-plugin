@@ -1,0 +1,245 @@
+from contextlib import contextmanager
+import json
+import os
+from shutil import copyfile
+from pathlib import Path
+import pty
+import select
+import shlex
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import pesadao
+
+
+PLUGIN = Path(__file__).resolve().parents[1] / "pesadao.plugin.zsh"
+PROMPT = b"pesadao-test> "
+WARNING = b"still running"
+
+
+class Terminal:
+    def __init__(self, fd):
+        self.fd = fd
+        self.buffer = bytearray()
+
+    def send(self, command):
+        os.write(self.fd, command.encode() + b"\n")
+
+    def until(self, marker):
+        deadline = time.monotonic() + 5
+        while marker not in self.buffer:
+            remaining = max(0, deadline - time.monotonic())
+            if not select.select([self.fd], [], [], remaining)[0]:
+                raise AssertionError(f"Terminal did not output {marker!r}: {self.buffer!r}")
+            self.buffer.extend(os.read(self.fd, 8192))
+        end = self.buffer.index(marker) + len(marker)
+        before = bytes(self.buffer[:end])
+        del self.buffer[:end]
+        return before
+
+    def run(self, command):
+        self.send(command)
+        return self.until(PROMPT)
+
+
+@contextmanager
+def interactive_shell(directory):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(directory)
+        os.environ.update(PS1=PROMPT.decode(), TERM="dumb")
+        os.execlp("zsh", "zsh", "-fi")
+
+    terminal = Terminal(fd)
+    try:
+        terminal.until(PROMPT)
+        terminal.run(f"source {shlex.quote(str(PLUGIN))}")
+        yield terminal
+    finally:
+        os.close(fd)
+        os.waitpid(pid, 0)
+
+
+class PesadaoTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        state_home = patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        state_home.start()
+        self.addCleanup(state_home.stop)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        (self.project / ".git").mkdir()
+        self.config = self.project / "pesadao.json"
+
+    def watch(self, *patterns):
+        self.config.write_text(json.dumps({"watch": {"build": {"match": patterns}}}), encoding="utf-8")
+
+    def record(self, duration, status=0):
+        pesadao.record(self.config, "build", 0, duration, status)
+
+    def mock_audio(self):
+        bin_directory = self.root / "bin"
+        bin_directory.mkdir()
+        player = bin_directory / "afplay"
+        player.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$PESADAO_TEST_AUDIO_LOG"\n', encoding="utf-8")
+        player.chmod(0o755)
+        player_log = self.root / "played.log"
+        environment = patch.dict(os.environ, {
+            "PATH": f"{bin_directory}{os.pathsep}{os.environ['PATH']}",
+            "PESADAO_TEST_AUDIO_LOG": str(player_log),
+            "PESADAO_SOUND_FILE": "",
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        return player_log
+
+    def test_opt_in_and_preserves_foreground_command_status(self):
+        (self.root / "pesadao.json").write_text('{"watch":{"other":{"match":["*"]}}}', encoding="utf-8")
+        subdirectory = self.project / "nested"
+        subdirectory.mkdir()
+        with interactive_shell(subdirectory) as terminal:
+            terminal.run("false")
+            self.assertFalse(pesadao.database_path().exists())
+            self.watch("false", "sleep *")
+            terminal.run("false")
+            status = terminal.run("printf 'STATUS_%d\\n' $?")
+            self.assertIn(b"STATUS_1", status)
+            terminal.run("sleep 0.1 &")
+            self.assertEqual([status for _, status in pesadao.recent_runs(self.config, "build")], [1])
+            output = terminal.run("pesadao report build")
+            self.assertIn(b"0 successful", output)
+            self.assertIn(b"1 failure", output)
+            self.assertIn(b"0/30", output)
+
+    def test_report_statistics_use_the_recent_successful_runs(self):
+        self.watch("true")
+        self.record(500)
+        self.record(499)
+        for duration in range(1, 100):
+            self.record(duration)
+        self.record(600, status=1)
+
+        with interactive_shell(self.project) as terminal:
+            output = terminal.run("pesadao report build").decode()
+        self.assertIn("Last 100 runs · 99 successful · 1 failure", output)
+        for label, duration in (
+            ("Fastest", "1 s"), ("Median", "50 s"), ("Mean", "50 s"),
+            ("p90", "90 s"), ("p95", "95 s"), ("Slowest", "99 s"),
+        ):
+            self.assertRegex(output, rf"{label} +{duration}\b")
+        self.assertIn("Slow-run alert after 118.75 s", output)
+
+    def test_warning_arrives_during_slow_command_and_cancels_for_fast_one(self):
+        self.watch("sleep *")
+        for _ in range(30):
+            self.record(0.6)
+
+        with interactive_shell(self.project) as terminal:
+            terminal.send("sleep 1.3; printf 'DONE_%d\\n' 42")
+            before_warning = terminal.until(WARNING)
+            self.assertNotIn(b"DONE_42", before_warning)
+            after_warning = terminal.until(PROMPT)
+            self.assertIn(b"DONE_42", after_warning)
+            self.assertNotIn(WARNING, after_warning)
+
+            self.assertNotIn(WARNING, terminal.run("sleep 0.02"))
+            self.assertNotIn(WARNING, terminal.run("command sleep 1"))
+        self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 32)
+
+    def test_cli_previews_ascii_default_sound_and_custom_sound(self):
+        player_log = self.mock_audio()
+        default_sound = PLUGIN.parent / "assets" / "alert.wav"
+        custom_sound = self.root / "another alert.wav"
+        copyfile(default_sound, custom_sound)
+        with interactive_shell(self.project) as terminal:
+            output = terminal.run("pesadao status")
+            self.assertIn(b"no pesadao.json found", output)
+            self.assertIn("Sound · off".encode(), output)
+
+            art = (PLUGIN.parent / "assets" / "ascii-art.txt").read_bytes()
+            output = terminal.run("pesadao test").replace(b"\r\n", b"\n")
+            self.assertIn(art.strip(), output)
+            self.assertFalse(player_log.exists())
+
+            terminal.run("pesadao test sound")
+            terminal.run(f"PESADAO_SOUND_FILE={shlex.quote(str(custom_sound))} pesadao test sound")
+        self.assertEqual(player_log.read_text().splitlines(), [str(default_sound), str(custom_sound.resolve())])
+        self.assertFalse(pesadao.database_path().exists())
+
+    def test_controls_persist_and_audio_and_visual_alerts_are_independent(self):
+        player_log = self.mock_audio()
+        self.watch("sleep *")
+        for _ in range(30):
+            self.record(0.24)
+
+        with interactive_shell(self.project) as terminal:
+            terminal.run("pesadao alert off")
+            terminal.run("pesadao sound on")
+            self.assertNotIn(WARNING, terminal.run("sleep 0.75"))
+            self.assertEqual(len(player_log.read_text().splitlines()), 1)
+
+            terminal.run("pesadao sound off")
+            self.assertNotIn(WARNING, terminal.run("sleep 0.65"))
+            self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 32)
+            terminal.run("pesadao off")
+
+        with interactive_shell(self.project) as terminal:
+            status = terminal.run("pesadao status").decode()
+            for setting in ("Plugin", "Terminal alert", "Sound"):
+                self.assertIn(f"{setting} · off", status)
+            terminal.run("sleep 0.02")
+            self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 32)
+            self.assertIn(b"32 successful", terminal.run("pesadao report build"))
+
+            terminal.run("pesadao on")
+            terminal.run("pesadao alert on")
+            self.assertIn(WARNING, terminal.run("sleep 1.3"))
+        self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 33)
+        self.assertEqual(len(player_log.read_text().splitlines()), 1)
+
+
+class InstallerTest(unittest.TestCase):
+    def install(self, *arguments, **overrides):
+        installer = PLUGIN.with_name("install.sh")
+        return subprocess.run(
+            ["zsh", str(installer), *arguments],
+            env={**os.environ, **overrides},
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+
+    def test_vanilla_installer_adds_source_once(self):
+        with tempfile.TemporaryDirectory(prefix="pesadao dot files ") as directory:
+            rc_file = Path(directory) / ".zshrc"
+            rc_file.write_text("# previous settings\n", encoding="utf-8")
+            for _ in range(2):
+                result = self.install(ZDOTDIR=directory)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            result = rc_file.read_text(encoding="utf-8")
+            self.assertIn("# previous settings\n", result)
+            self.assertEqual(result.count("pesadao.plugin.zsh"), 1)
+
+    def test_oh_my_zsh_installer_reuses_its_link_and_respects_existing_paths(self):
+        with tempfile.TemporaryDirectory(prefix="pesadao custom plugins ") as directory:
+            destination = Path(directory) / "plugins" / "pesadao"
+            for _ in range(2):
+                result = self.install("--oh-my-zsh", ZSH_CUSTOM=directory)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(destination.is_symlink())
+            self.assertEqual(destination.resolve(), PLUGIN.parent)
+            destination.unlink()
+            destination.mkdir()
+            result = self.install("--oh-my-zsh", ZSH_CUSTOM=directory)
+            self.assertEqual(result.returncode, 1)
+            self.assertTrue(destination.is_dir())
+            self.assertFalse(destination.is_symlink())
+
+
+if __name__ == "__main__":
+    unittest.main()

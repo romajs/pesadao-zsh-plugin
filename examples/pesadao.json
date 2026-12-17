@@ -1,0 +1,7 @@
+{
+  "watch": {
+    "build": { "match": ["npm run build", "make build"] },
+    "tests": { "match": ["npm test", "npm test -- *", "make test"] },
+    "release-export": { "match": ["godot --headless --export-release *"] }
+  }
+}
