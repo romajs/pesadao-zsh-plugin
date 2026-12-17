@@ -11,6 +11,21 @@ $ npm run build
 [pesadao] build still running after 40 s · recent p95 32 s
 ```
 
+## Demo
+
+[![Watch the Pesadao demo with sound. A slow playground run shows the pixelated alert before the timing report.](docs/demo-preview.png)](docs/demo.mp4)
+
+The 11-second demo shows the pixelated alert and remix during a slow command, followed by the report. To reproduce it after installing the plugin, start in the repository root and run the [playground](examples/playground/README.md).
+
+```zsh
+cd examples/playground
+python3 playground.py seed
+pesadao sound use remix
+pesadao sound on
+python3 playground.py run --seconds 6
+pesadao report playground
+```
+
 ## Install
 
 Requires Zsh 5.9+ and Python 3.9+. The sound feature uses a local audio player.
@@ -67,20 +82,13 @@ pesadao report build  # one task
 ```
 
 ```text
-build
-Last 100 runs · 97 successful · 3 failures
-  Fastest        12 s
-  Median         20 s
-  Mean           22 s
-  p90            29 s
-  p95            32 s
-  Slowest        51 s
-Slow-run alert after 40 s
+Task   Runs  OK  Fail │ Min  Median  Mean  P90  P95  Max │ Alert
+build   100  97     3 │ 12s     20s   22s  29s  32s  51s │   40s
 ```
 
 Each task uses its last 100 runs. The report counts failures, and the timing statistics use successful runs. The report is available from the first recorded run.
 
-Once the window contains 30 successful runs, Pesadao sends one alert when an active command passes **1.25 × its recent p95**. The report shows the current threshold or how many successful runs are still needed.
+Once the window contains 30 successful runs, Pesadao sends one alert when an active command passes **1.25 × its recent p95**. The Alert column shows the current threshold or how many successful runs are still needed.
 
 ## Commands
 
@@ -88,8 +96,8 @@ Once the window contains 30 successful runs, Pesadao sends one alert when an act
 | --- | --- |
 | `pesadao status` | Shows monitoring, terminal alert, and sound settings, plus the active config and sound paths. |
 | `pesadao on` / `pesadao off` | Enables or pauses monitoring. Reports remain available while monitoring is paused. |
-| `pesadao alert on` / `pesadao alert off` | Controls terminal alerts. |
-| `pesadao sound on` / `pesadao sound off` | Controls audio alerts. |
+| `pesadao alert on` / `pesadao alert off` | Controls the slow-run message in the terminal. |
+| `pesadao sound on` / `pesadao sound off` | Controls audio alerts and their accompanying terminal art. |
 | `pesadao sound` / `pesadao sound list` | Lists the available sound presets and shows which one is selected. |
 | `pesadao sound use original` | Selects `default`, `original`, or `remix` for future alerts. |
 | `pesadao test` | Prints the original ASCII art. |
@@ -101,6 +109,8 @@ Settings persist across terminal sessions and apply to the next run. Monitoring 
 ### Sound
 
 Pesadao ships with three presets. `original` is the cleaned voice clip and starts selected. `remix` plays the first two calls from the remix with a fade. `default` is the short CC0 chime. You can preview any preset as soon as the plugin is installed.
+
+When a slow run triggers the sound, Pesadao also prints the pixelated color art from the original package's `node index.js --color --pixelated` output.
 
 ```zsh
 pesadao sound

@@ -10,13 +10,15 @@ import statistics
 import subprocess
 import sys
 import time
-from contextlib import closing
+import unicodedata
+from contextlib import closing, suppress
 from pathlib import Path
 
 
 HISTORY_WINDOW = 100
 MINIMUM_SUCCESSES = 30
 SLOWDOWN_FACTOR = 1.25
+PIXELATED_ART = Path(__file__).resolve().parent / "assets" / "ansi-art.txt"
 
 
 def read_tasks(config):
@@ -91,9 +93,9 @@ def percentile(sorted_durations, fraction):
     return sorted_durations[math.ceil(len(sorted_durations) * fraction) - 1]
 
 
-def seconds(value):
+def seconds(value, *, unit=" s"):
     precision = 3 if value < 1 else 2
-    return f"{value:.{precision}f}".rstrip("0").rstrip(".") + " s"
+    return f"{value:.{precision}f}".rstrip("0").rstrip(".") + unit
 
 
 def match(config, command_line):
@@ -144,21 +146,73 @@ def warn(task, p95, threshold, started, visual, sound_file):
     if select.select([sys.stdin], [], [], remaining)[0]:
         return
 
-    if visual == "on":
+    if visual == "on" or sound_file:
         signal.signal(signal.SIGTTOU, signal.SIG_IGN)
         try:
-            with open("/dev/tty", "w", encoding="utf-8") as terminal:
+            with open("/dev/tty", "wb") as terminal:
                 if select.select([sys.stdin], [], [], 0)[0]:
                     return
-                elapsed = max(threshold, time.time() - started)
-                terminal.write(
-                    f"\n[pesadao] {task} still running after {seconds(elapsed)}"
-                    f" · recent p95 {seconds(float(p95))}\n"
-                )
+                if sound_file and Path(sound_file).is_file():
+                    with suppress(OSError):
+                        terminal.write(b"\n" + PIXELATED_ART.read_bytes())
+                if visual == "on":
+                    elapsed = max(threshold, time.time() - started)
+                    message = (
+                        f"\n[pesadao] {task} still running after {seconds(elapsed)}"
+                        f" · recent p95 {seconds(float(p95))}\n"
+                    )
+                    terminal.write(message.encode("utf-8"))
         except OSError:
             pass
     if sound_file:
         play(sound_file)
+
+
+def report_row(task, runs):
+    durations = successful_durations(runs)
+    count = len(durations)
+    p95 = percentile(durations, 0.95) if durations else None
+    timings = ("—",) * 6
+    if durations:
+        timings = tuple(seconds(value, unit="s") for value in (
+            durations[0],
+            statistics.median(durations),
+            statistics.mean(durations),
+            percentile(durations, 0.90),
+            p95,
+            durations[-1],
+        ))
+
+    if count >= MINIMUM_SUCCESSES:
+        alert = seconds(p95 * SLOWDOWN_FACTOR, unit="s")
+    else:
+        alert = f"{count}/{MINIMUM_SUCCESSES} OK"
+    return (task, str(len(runs)), str(count), str(len(runs) - count), *timings, alert)
+
+
+def display_width(text):
+    return sum(
+        2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        for char in text
+        if not unicodedata.category(char).startswith("M")
+    )
+
+
+def print_report_table(rows):
+    headings = ("Task", "Runs", "OK", "Fail", "Min", "Median", "Mean", "P90", "P95", "Max", "Alert")
+    table = [headings, *rows]
+    widths = [max(map(display_width, column)) for column in zip(*table)]
+    color = sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
+
+    for row_number, row in enumerate(table):
+        cells = []
+        for index, (value, width) in enumerate(zip(row, widths)):
+            padding = " " * (width - display_width(value))
+            cells.append(value + padding if index == 0 else padding + value)
+        line = " │ ".join(("  ".join(cells[:4]), "  ".join(cells[4:-1]), cells[-1]))
+        if row_number == 0 and color:
+            line = f"\033[1;36m{line}\033[0m"
+        print(line)
 
 
 def report(config, requested_task=None):
@@ -171,36 +225,7 @@ def report(config, requested_task=None):
         print("No tasks configured.")
         return
 
-    for index, task in enumerate(tasks):
-        if index:
-            print()
-        runs = recent_runs(config, task)
-        durations = successful_durations(runs)
-        print(task)
-        if not runs:
-            print("No runs recorded.")
-            continue
-
-        period = "Last run" if len(runs) == 1 else f"Last {len(runs)} runs"
-        failures = len(runs) - len(durations)
-        failure_count = "1 failure" if failures == 1 else f"{failures} failures"
-        print(f"{period} · {len(durations)} successful · {failure_count}")
-        if durations:
-            for label, value in (
-                ("Fastest", durations[0]),
-                ("Median", statistics.median(durations)),
-                ("Mean", statistics.mean(durations)),
-                ("p90", percentile(durations, 0.90)),
-                ("p95", percentile(durations, 0.95)),
-                ("Slowest", durations[-1]),
-            ):
-                print(f"  {label:<14} {seconds(value)}")
-
-        if len(durations) < MINIMUM_SUCCESSES:
-            print(f"Alert warm-up · {len(durations)}/{MINIMUM_SUCCESSES} successful runs")
-        else:
-            threshold = percentile(durations, 0.95) * SLOWDOWN_FACTOR
-            print(f"Slow-run alert after {seconds(threshold)}")
+    print_report_table([report_row(task, recent_runs(config, task)) for task in tasks])
 
 
 if __name__ == "__main__":

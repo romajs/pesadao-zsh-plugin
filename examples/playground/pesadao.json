@@ -1,0 +1,10 @@
+{
+  "watch": {
+    "playground": {
+      "match": [
+        "python3 playground.py run",
+        "python3 playground.py run *"
+      ]
+    }
+  }
+}

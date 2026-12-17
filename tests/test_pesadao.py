@@ -131,10 +131,9 @@ class PesadaoTest(unittest.TestCase):
             self.assertIn(b"STATUS_1", status)
             terminal.run("sleep 0.1 &")
             self.assertEqual([status for _, status in pesadao.recent_runs(self.config, "build")], [1])
-            output = terminal.run("pesadao report build")
-            self.assertIn(b"0 successful", output)
-            self.assertIn(b"1 failure", output)
-            self.assertIn(b"0/30", output)
+            output = terminal.run("pesadao report build").decode()
+            row = next(line for line in output.splitlines() if line.startswith("build "))
+            self.assertEqual(row.split(), "build 1 0 1 │ — — — — — — │ 0/30 OK".split())
 
     def test_report_statistics_use_the_recent_successful_runs(self):
         self.watch("true")
@@ -146,13 +145,29 @@ class PesadaoTest(unittest.TestCase):
 
         with interactive_shell(self.project) as terminal:
             output = terminal.run("pesadao report build").decode()
-        self.assertIn("Last 100 runs · 99 successful · 1 failure", output)
-        for label, duration in (
-            ("Fastest", "1 s"), ("Median", "50 s"), ("Mean", "50 s"),
-            ("p90", "90 s"), ("p95", "95 s"), ("Slowest", "99 s"),
-        ):
-            self.assertRegex(output, rf"{label} +{duration}\b")
-        self.assertIn("Slow-run alert after 118.75 s", output)
+        rows = [line.split() for line in output.splitlines() if line.startswith(("Task ", "build "))]
+        self.assertEqual(rows, [
+            "Task Runs OK Fail │ Min Median Mean P90 P95 Max │ Alert".split(),
+            "build 100 99 1 │ 1s 50s 50s 90s 95s 99s │ 118.75s".split(),
+        ])
+
+    def test_report_uses_one_header_for_all_tasks_including_empty_ones(self):
+        self.config.write_text(
+            json.dumps({"watch": {"build": {"match": ["true"]}, "検証": {"match": ["make test"]}}}),
+            encoding="utf-8",
+        )
+        self.record(2.5)
+
+        with interactive_shell(self.project) as terminal:
+            output = terminal.run("pesadao report").decode()
+        rows = [line for line in output.splitlines() if line.startswith(("Task ", "build ", "検証 "))]
+        self.assertEqual([row.split() for row in rows], [
+            "Task Runs OK Fail │ Min Median Mean P90 P95 Max │ Alert".split(),
+            "build 1 1 0 │ 2.5s 2.5s 2.5s 2.5s 2.5s 2.5s │ 1/30 OK".split(),
+            "検証 0 0 0 │ — — — — — — │ 0/30 OK".split(),
+        ])
+        self.assertEqual(rows[0].index("│"), rows[1].index("│"))
+        self.assertEqual(rows[0].index("│"), rows[2].index("│") + 2)
 
     def test_warning_arrives_during_slow_command_and_cancels_for_fast_one(self):
         self.watch("sleep *")
@@ -195,6 +210,7 @@ class PesadaoTest(unittest.TestCase):
     def test_controls_persist_and_audio_and_visual_alerts_are_independent(self):
         player_log = self.mock_audio()
         original = self.install_sound("original")
+        art = (PLUGIN.parent / "assets" / "ansi-art.txt").read_bytes()
         self.watch("sleep *")
         for _ in range(30):
             self.record(0.24)
@@ -203,11 +219,15 @@ class PesadaoTest(unittest.TestCase):
             terminal.run("pesadao alert off")
             terminal.run("pesadao sound use original")
             terminal.run("pesadao sound on")
-            self.assertNotIn(WARNING, terminal.run("sleep 0.75"))
+            output = terminal.run("sleep 0.75").replace(b"\r\n", b"\n")
+            self.assertNotIn(WARNING, output)
+            self.assertIn(art, output)
             self.assertEqual(player_log.read_text().splitlines(), [str(original)])
 
             terminal.run("pesadao sound off")
-            self.assertNotIn(WARNING, terminal.run("sleep 0.65"))
+            output = terminal.run("sleep 0.65").replace(b"\r\n", b"\n")
+            self.assertNotIn(WARNING, output)
+            self.assertNotIn(art, output)
             self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 32)
             terminal.run("pesadao off")
 
@@ -217,12 +237,32 @@ class PesadaoTest(unittest.TestCase):
                 self.assertIn(f"{setting} · off", status)
             terminal.run("sleep 0.02")
             self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 32)
-            self.assertIn(b"32 successful", terminal.run("pesadao report build"))
+            self.assertRegex(terminal.run("pesadao report build"), rb"build +32 +32 +0")
 
             terminal.run("pesadao on")
             terminal.run("pesadao alert on")
-            self.assertIn(WARNING, terminal.run("sleep 1.3"))
+            output = terminal.run("sleep 1.3").replace(b"\r\n", b"\n")
+            self.assertIn(WARNING, output)
+            self.assertNotIn(art, output)
         self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 33)
+        self.assertEqual(len(player_log.read_text().splitlines()), 1)
+
+    def test_slow_sound_displays_the_pixelated_color_art_before_the_command_finishes(self):
+        player_log = self.mock_audio()
+        self.watch("sleep *")
+        for _ in range(30):
+            self.record(0.24)
+        art = (PLUGIN.parent / "assets" / "ansi-art.txt").read_bytes()
+
+        with patch.dict(os.environ, {"NO_COLOR": "1"}), interactive_shell(self.project) as terminal:
+            terminal.run("pesadao sound on")
+            terminal.send("sleep 1; printf 'DONE_%d\\n' 42")
+            output = terminal.until(WARNING).replace(b"\r\n", b"\n")
+            self.assertIn(art, output)
+            self.assertNotIn(b"DONE_42", output)
+            self.assertIn(b"DONE_42", terminal.until(PROMPT))
+            self.assertNotIn(art, terminal.run("sleep 0.02").replace(b"\r\n", b"\n"))
+
         self.assertEqual(len(player_log.read_text().splitlines()), 1)
 
     def test_presets_can_be_previewed_and_selected_without_affecting_sound_mode(self):
