@@ -46,7 +46,7 @@ class Terminal:
 
 
 @contextmanager
-def interactive_shell(directory):
+def interactive_shell(directory, plugin=PLUGIN):
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(directory)
@@ -56,7 +56,7 @@ def interactive_shell(directory):
     terminal = Terminal(fd)
     try:
         terminal.until(PROMPT)
-        terminal.run(f"source {shlex.quote(str(PLUGIN))}")
+        terminal.run(f"source {shlex.quote(str(plugin))}")
         yield terminal
     finally:
         os.close(fd)
@@ -68,7 +68,10 @@ class PesadaoTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        state_home = patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        state_home = patch.dict(os.environ, {
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_DATA_HOME": str(self.root / "data"),
+        })
         state_home.start()
         self.addCleanup(state_home.stop)
         self.project = self.root / "project"
@@ -81,6 +84,23 @@ class PesadaoTest(unittest.TestCase):
 
     def record(self, duration, status=0):
         pesadao.record(self.config, "build", 0, duration, status)
+
+    def install_sound(self, name):
+        sound = self.root / "data" / "pesadao" / "sounds" / f"{name}.wav"
+        sound.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(PLUGIN.parent / "assets" / "alert.wav", sound)
+        return sound.resolve()
+
+    def copy_plugin(self, *bundled_presets):
+        directory = self.root / "plugin"
+        assets = directory / "assets"
+        assets.mkdir(parents=True)
+        copyfile(PLUGIN, directory / PLUGIN.name)
+        copyfile(PLUGIN.with_name("pesadao.py"), directory / "pesadao.py")
+        alert = PLUGIN.parent / "assets" / "alert.wav"
+        for preset in ("alert", *bundled_presets):
+            copyfile(alert, assets / f"{preset}.wav")
+        return directory / PLUGIN.name
 
     def mock_audio(self):
         bin_directory = self.root / "bin"
@@ -166,6 +186,7 @@ class PesadaoTest(unittest.TestCase):
             self.assertIn(art.strip(), output)
             self.assertFalse(player_log.exists())
 
+            terminal.run("pesadao sound use default")
             terminal.run("pesadao test sound")
             terminal.run(f"PESADAO_SOUND_FILE={shlex.quote(str(custom_sound))} pesadao test sound")
         self.assertEqual(player_log.read_text().splitlines(), [str(default_sound), str(custom_sound.resolve())])
@@ -173,15 +194,17 @@ class PesadaoTest(unittest.TestCase):
 
     def test_controls_persist_and_audio_and_visual_alerts_are_independent(self):
         player_log = self.mock_audio()
+        original = self.install_sound("original")
         self.watch("sleep *")
         for _ in range(30):
             self.record(0.24)
 
         with interactive_shell(self.project) as terminal:
             terminal.run("pesadao alert off")
+            terminal.run("pesadao sound use original")
             terminal.run("pesadao sound on")
             self.assertNotIn(WARNING, terminal.run("sleep 0.75"))
-            self.assertEqual(len(player_log.read_text().splitlines()), 1)
+            self.assertEqual(player_log.read_text().splitlines(), [str(original)])
 
             terminal.run("pesadao sound off")
             self.assertNotIn(WARNING, terminal.run("sleep 0.65"))
@@ -201,6 +224,73 @@ class PesadaoTest(unittest.TestCase):
             self.assertIn(WARNING, terminal.run("sleep 1.3"))
         self.assertEqual(len(pesadao.recent_runs(self.config, "build")), 33)
         self.assertEqual(len(player_log.read_text().splitlines()), 1)
+
+    def test_presets_can_be_previewed_and_selected_without_affecting_sound_mode(self):
+        player_log = self.mock_audio()
+        plugin = self.copy_plugin()
+        original = self.install_sound("original")
+        remix = self.install_sound("remix")
+        with interactive_shell(self.project, plugin) as terminal:
+            status = terminal.run("pesadao sound && print -r -- SOUND_LIST_OK").decode()
+            self.assertIn("SOUND_LIST_OK", status.splitlines())
+            self.assertIn("default · selected", status)
+            self.assertIn("remix · available", status)
+            terminal.run("pesadao test sound remix")
+            self.assertIn("default · selected", terminal.run("pesadao sound list").decode())
+            terminal.run("pesadao sound use original")
+            first_choice = terminal.run("pesadao status").decode()
+            self.assertIn("Sound · off", first_choice)
+            self.assertIn("Sound preset · original", first_choice)
+
+        with interactive_shell(self.project, plugin) as terminal:
+            self.assertIn("original · selected", terminal.run("pesadao sound list").decode())
+            terminal.run("pesadao test sound")
+            remix.unlink()
+            self.assertIn("Install the remix preset", terminal.run("pesadao sound use remix").decode())
+            self.assertIn("original · selected", terminal.run("pesadao sound list").decode())
+            original.unlink()
+            self.assertIn("default · selected", terminal.run("pesadao sound list").decode())
+
+        self.assertEqual(player_log.read_text().splitlines(), [str(remix), str(original)])
+
+    def test_bundled_sounds_work_without_local_files_and_allow_local_overrides(self):
+        player_log = self.mock_audio()
+        plugin = self.copy_plugin("original", "remix")
+        assets = plugin.parent.resolve() / "assets"
+        with interactive_shell(self.project, plugin) as terminal:
+            status = terminal.run("pesadao sound").decode()
+            self.assertIn("original · selected", status)
+            self.assertIn("remix · available", status)
+            terminal.run("pesadao test sound")
+
+            terminal.run("pesadao sound use remix")
+            terminal.run("pesadao test sound")
+            local_remix = self.install_sound("remix")
+            terminal.run("pesadao test sound")
+            local_remix.unlink()
+            terminal.run("pesadao test sound")
+
+        self.assertEqual(
+            player_log.read_text().splitlines(),
+            [str(assets / "original.wav"), str(assets / "remix.wav"),
+             str(local_remix), str(assets / "remix.wav")],
+        )
+
+    def test_sourcing_the_plugin_again_refreshes_commands_and_keeps_one_of_each_hook(self):
+        plugin = self.copy_plugin()
+        with interactive_shell(self.project, plugin) as terminal:
+            terminal.run("pesadao() { print -r -- stale-command; }")
+            source = f"source {shlex.quote(str(plugin))}"
+            terminal.run(f"{source}; {source}")
+            sound = terminal.run("pesadao sound").decode()
+            self.assertIn("default · selected", sound)
+            self.assertNotIn("stale-command", sound)
+
+            hooks = terminal.run(
+                "print -rl -- ${preexec_functions[@]} ${precmd_functions[@]} ${zshexit_functions[@]}"
+            ).decode().splitlines()
+            for hook in ("_pesadao_preexec", "_pesadao_precmd", "_pesadao_close_timer"):
+                self.assertEqual(hooks.count(hook), 1)
 
 
 class InstallerTest(unittest.TestCase):

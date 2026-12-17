@@ -1,12 +1,11 @@
 [[ -o interactive ]] || return 0
-(( $+functions[_pesadao_preexec] )) && return 0
 
 zmodload zsh/datetime || return 0
 zmodload zsh/system || return 0
 
 typeset -g _pesadao_dir=${${(%):-%x}:A:h}
-typeset -g _pesadao_config='' _pesadao_task='' _pesadao_started=''
-typeset -g _pesadao_timer_fd=''
+typeset -g _pesadao_config=${_pesadao_config-} _pesadao_task=${_pesadao_task-}
+typeset -g _pesadao_started=${_pesadao_started-} _pesadao_timer_fd=${_pesadao_timer_fd-}
 
 _pesadao_enabled() {
     local state=${XDG_STATE_HOME:-$HOME/.local/state}/pesadao
@@ -30,9 +29,84 @@ _pesadao_set_mode() {
     fi
 }
 
-_pesadao_sound_file() {
-    REPLY=${PESADAO_SOUND_FILE:-$_pesadao_dir/assets/alert.wav}
+_pesadao_preset_file() {
+    case $1 in
+        default) REPLY="$_pesadao_dir/assets/alert.wav" ;;
+        original|remix)
+            local bundled="$_pesadao_dir/assets/$1.wav"
+            REPLY="${XDG_DATA_HOME:-$HOME/.local/share}/pesadao/sounds/$1.wav"
+            if [[ ! -f $REPLY || ! -r $REPLY ]] && [[ -f $bundled && -r $bundled ]]; then
+                REPLY=$bundled
+            fi
+            ;;
+        *) return 2 ;;
+    esac
     REPLY=${REPLY:a}
+}
+
+_pesadao_sound_preset() {
+    local preset preference=${XDG_STATE_HOME:-$HOME/.local/state}/pesadao/sound.preset
+    if [[ -f $preference && -r $preference ]] && IFS= read -r preset < "$preference" &&
+        _pesadao_preset_file "$preset" && [[ -f $REPLY && -r $REPLY ]]; then
+        REPLY=$preset
+    elif [[ -f "$_pesadao_dir/assets/original.wav" && -r "$_pesadao_dir/assets/original.wav" ]]; then
+        REPLY=original
+    else
+        REPLY=default
+    fi
+}
+
+_pesadao_sound_file() {
+    if [[ -n ${PESADAO_SOUND_FILE:-} ]]; then
+        REPLY=${PESADAO_SOUND_FILE:a}
+    else
+        _pesadao_sound_preset
+        _pesadao_preset_file "$REPLY"
+    fi
+}
+
+_pesadao_require_preset() {
+    if ! _pesadao_preset_file "$1"; then
+        print -u2 -r -- "[pesadao] Unknown sound preset: $1"
+        return 2
+    fi
+    if [[ ! -f $REPLY || ! -r $REPLY ]]; then
+        print -u2 -r -- "[pesadao] Install the $1 preset at $REPLY"
+        return 1
+    fi
+}
+
+_pesadao_list_sounds() {
+    local REPLY preset selected availability
+    _pesadao_sound_preset
+    selected=$REPLY
+    for preset in default original remix; do
+        _pesadao_preset_file "$preset"
+        if [[ $preset == $selected ]]; then
+            availability=selected
+        elif [[ -f $REPLY && -r $REPLY ]]; then
+            availability=available
+        else
+            availability='not installed'
+        fi
+        print -r -- "$preset · $availability"
+    done
+    if [[ -n ${PESADAO_SOUND_FILE:-} ]]; then
+        print -r -- 'PESADAO_SOUND_FILE overrides the selected preset.'
+    fi
+}
+
+_pesadao_use_sound() {
+    local REPLY temporary state=${XDG_STATE_HOME:-$HOME/.local/state}/pesadao
+    _pesadao_require_preset "$1" || return $?
+    command mkdir -p -- "$state" || return 1
+    temporary=$(command mktemp "$state/sound.preset.XXXXXXXX") || return 1
+    if print -r -- "$1" > "$temporary" && command mv -f -- "$temporary" "$state/sound.preset"; then
+        _pesadao_status
+    else
+        command rm -f -- "$temporary"
+        return 1
+    fi
 }
 
 _pesadao_find_config() {
@@ -129,6 +203,8 @@ _pesadao_status() {
     else
         print -r -- 'Project config · no pesadao.json found'
     fi
+    _pesadao_sound_preset
+    print -r -- "Sound preset · $REPLY"
     _pesadao_sound_file
     print -r -- "Sound file · $REPLY"
 }
@@ -140,7 +216,9 @@ _pesadao_help() {
         '  on / off        Enable or pause monitoring' \
         '  alert on|off    Enable or disable terminal alerts' \
         '  sound on|off    Enable or disable audio alerts' \
-        '  test [sound]    Print the ASCII art or play the sound'
+        '  sound [list]    Show sound presets' \
+        '  sound use PRESET  Select default, original, or remix' \
+        '  test [sound [PRESET]]  Print ASCII art or preview a sound'
 }
 
 pesadao() {
@@ -158,22 +236,38 @@ pesadao() {
             if (( $# != 1 )); then _pesadao_help >&2; return 2; fi
             _pesadao_set_mode plugin "$1" && _pesadao_status
             ;;
-        alert|sound)
+        alert)
             if (( $# != 2 )) || [[ $2 != on && $2 != off ]]; then
                 _pesadao_help >&2
                 return 2
             fi
             _pesadao_set_mode "$1" "$2" && _pesadao_status
             ;;
+        sound)
+            if (( $# == 2 )) && [[ $2 == on || $2 == off ]]; then
+                _pesadao_set_mode sound "$2" && _pesadao_status
+            elif (( $# <= 2 )) && [[ ${2-list} == list ]]; then
+                _pesadao_list_sounds
+            elif (( $# == 3 )) && [[ $2 == use ]]; then
+                _pesadao_use_sound "$3"
+            else
+                _pesadao_help >&2
+                return 2
+            fi
+            ;;
         test)
             if (( $# == 1 )); then
                 command cat -- "$_pesadao_dir/assets/ascii-art.txt"
-            elif (( $# == 2 )) && [[ $2 == sound ]]; then
+            elif (( $# <= 3 )) && [[ $2 == sound ]]; then
                 if (( ! $+commands[python3] )); then
                     print -u2 -r -- '[pesadao] The sound test requires Python 3.'
                     return 1
                 fi
-                _pesadao_sound_file
+                if (( $# == 3 )); then
+                    _pesadao_require_preset "$3" || return $?
+                else
+                    _pesadao_sound_file
+                fi
                 command python3 "$_pesadao_dir/pesadao.py" play "$REPLY"
             else
                 _pesadao_help >&2

@@ -90,15 +90,26 @@ Once the window contains 30 successful runs, Pesadao sends one alert when an act
 | `pesadao on` / `pesadao off` | Enables or pauses monitoring. Reports remain available while monitoring is paused. |
 | `pesadao alert on` / `pesadao alert off` | Controls terminal alerts. |
 | `pesadao sound on` / `pesadao sound off` | Controls audio alerts. |
+| `pesadao sound` / `pesadao sound list` | Lists the available sound presets and shows which one is selected. |
+| `pesadao sound use original` | Selects `default`, `original`, or `remix` for future alerts. |
 | `pesadao test` | Prints the original ASCII art. |
-| `pesadao test sound` | Previews the selected sound, even when automatic sound is off. |
+| `pesadao test sound [preset]` | Previews the active sound or a named preset, even when automatic sound is off. |
 | `pesadao help` | Lists available commands. |
 
 Settings persist across terminal sessions and apply to the next run. Monitoring and terminal alerts start enabled. Audio alerts start disabled. You can collect timings with both alert channels off.
 
 ### Sound
 
-The plugin ships with a short alert. Set `PESADAO_SOUND_FILE` to use another audio file. Put the variable in your `.zshrc` to keep the setting across sessions.
+Pesadao ships with three presets. `original` is the cleaned voice clip and starts selected. `remix` plays the first two calls from the remix with a fade. `default` is the short CC0 chime. You can preview any preset as soon as the plugin is installed.
+
+```zsh
+pesadao sound
+pesadao test sound remix
+pesadao sound use remix
+pesadao sound on
+```
+
+The selected preset persists across sessions. To replace `original` or `remix` locally, save your clip as `original.wav` or `remix.wav` under `${XDG_DATA_HOME:-$HOME/.local/share}/pesadao/sounds/`. For a different file or format, set `PESADAO_SOUND_FILE` to override the selected preset. Put the variable in your `.zshrc` to keep that override across sessions.
 
 ```zsh
 export PESADAO_SOUND_FILE="$HOME/Sounds/my-alert.wav"
@@ -142,3 +153,4 @@ When opening an [issue](https://github.com/romajs/pesadao-zsh-plugin/issues), in
 - Code under the [MIT License](LICENSE).
 - ASCII art from the [original Pesadao package](https://github.com/romajs/pesadao), under MIT.
 - [Alert/Notification Sound](https://opengameart.org/content/alertnotification-sound) by frosty ham, under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+- Edited [Pesadão voice clip](https://www.myinstants.com/en/instant/pesadao-27374/) and [Pesadão remix excerpt](https://www.myinstants.com/en/instant/pesadao-remix-ringtone-19179/) (remix by [Viradrop](https://www.youtube.com/watch?v=sQXvbpLVxZc)). Both clips are distributed with permission.
