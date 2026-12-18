@@ -15,12 +15,11 @@ $ npm run build
 
 [![Watch the Pesadao demo with sound. A slow playground run shows the pixelated alert before the timing report.](docs/demo-preview.png)](docs/demo.mp4)
 
-The 11-second demo shows the pixelated alert and remix during a slow command, followed by the report. To reproduce it after installing the plugin, start in the repository root and run the [playground](examples/playground/README.md).
+The 12-second demo shows the pixelated alert and remix during a slow command, followed by the report. To reproduce it after installing the plugin, start in the repository root and run the [playground](examples/playground/README.md).
 
 ```zsh
 cd examples/playground
 python3 playground.py seed
-pesadao sound use remix
 pesadao sound on
 python3 playground.py run --seconds 6
 pesadao report playground
@@ -108,7 +107,7 @@ Settings persist across terminal sessions and apply to the next run. Monitoring 
 
 ### Sound
 
-Pesadao ships with three presets. `original` is the cleaned voice clip and starts selected. `remix` plays the first two calls from the remix with a fade. `default` is the short CC0 chime. You can preview any preset as soon as the plugin is installed.
+Pesadao ships with three presets. `original` is the cleaned voice clip. `remix` starts selected and plays the first two calls from the remix with a fade. `default` is the short CC0 chime. You can preview any preset as soon as the plugin is installed.
 
 When a slow run triggers the sound, Pesadao also prints the pixelated color art from the original package's `node index.js --color --pixelated` output.
 
