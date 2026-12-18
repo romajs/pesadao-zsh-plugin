@@ -13,7 +13,7 @@ $ npm run build
 
 ## Demo
 
-[![Watch the Pesadao demo with sound. A slow playground run shows the pixelated alert before the timing report.](docs/demo-preview.png)](docs/demo.mp4)
+https://github.com/user-attachments/assets/c4b3ebd4-5fa2-4d83-b904-6d466da49912
 
 The 12-second demo shows the pixelated alert and original voice clip during a slow command, followed by the report. To reproduce it after installing the plugin, start in the repository root and run the [playground](examples/playground/README.md).
 
