@@ -299,8 +299,8 @@ class PesadaoTest(unittest.TestCase):
         assets = plugin.parent.resolve() / "assets"
         with interactive_shell(self.project, plugin) as terminal:
             status = terminal.run("pesadao sound").decode()
-            self.assertIn("remix · selected", status)
-            self.assertIn("original · available", status)
+            self.assertIn("original · selected", status)
+            self.assertIn("remix · available", status)
             terminal.run("pesadao test sound")
 
             terminal.run("pesadao sound use remix")
@@ -312,7 +312,7 @@ class PesadaoTest(unittest.TestCase):
 
         self.assertEqual(
             player_log.read_text().splitlines(),
-            [str(assets / "remix.wav"), str(assets / "remix.wav"),
+            [str(assets / "original.wav"), str(assets / "remix.wav"),
              str(local_remix), str(assets / "remix.wav")],
         )
 

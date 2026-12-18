@@ -49,8 +49,8 @@ _pesadao_sound_preset() {
     if [[ -f $preference && -r $preference ]] && IFS= read -r preset < "$preference" &&
         _pesadao_preset_file "$preset" && [[ -f $REPLY && -r $REPLY ]]; then
         REPLY=$preset
-    elif [[ -f "$_pesadao_dir/assets/remix.wav" && -r "$_pesadao_dir/assets/remix.wav" ]]; then
-        REPLY=remix
+    elif [[ -f "$_pesadao_dir/assets/original.wav" && -r "$_pesadao_dir/assets/original.wav" ]]; then
+        REPLY=original
     else
         REPLY=default
     fi
